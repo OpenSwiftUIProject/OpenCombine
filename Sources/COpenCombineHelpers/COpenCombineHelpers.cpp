@@ -30,7 +30,13 @@
 #endif
 
 #ifdef __APPLE__
+#include <os/availability.h>
 #include <os/lock.h>
+#if __has_include(<os/recursive_lock.h>)
+#include <os/recursive_lock.h>
+#elif defined(OPENCOMBINE_OSLOCK_PRIVATE)
+#include "lock_private.h"
+#endif
 #endif // __APPLE__
 
 #include <mutex>
@@ -163,8 +169,9 @@ public:
     }
 };
 
-#ifdef OPENCOMBINE_OSLOCK_PRIVATE
-class OS_UNFAIR_RECURSIVE_LOCK_AVAILABILITY OSUnfairRecursiveLock final : PlatformIndependentMutex {
+#ifdef OS_UNFAIR_RECURSIVE_LOCK_INIT
+class API_AVAILABLE(macos(10.14), ios(12.0), tvos(12.0), watchos(5.0))
+OSUnfairRecursiveLock final : PlatformIndependentMutex {
     os_unfair_recursive_lock mutex_ = OS_UNFAIR_RECURSIVE_LOCK_INIT;
 public:
     OSUnfairRecursiveLock() = default;
@@ -182,12 +189,8 @@ public:
     void unlock() override {
         os_unfair_recursive_lock_unlock(&mutex_);
     }
-
-    void assertOwner() override {
-        os_unfair_recursive_lock_assert_owner(&mutex_);
-    }
 };
-#endif // OPENCOMBINE_OSLOCK_PRIVATE
+#endif // OS_UNFAIR_RECURSIVE_LOCK_INIT
 
 #endif // __APPLE__
 
@@ -243,15 +246,12 @@ OpenCombineUnfairLock opencombine_unfair_lock_alloc(void) {
 
 OpenCombineUnfairRecursiveLock opencombine_unfair_recursive_lock_alloc(void) {
     OPENCOMBINE_HANDLE_EXCEPTION_BEGIN
-#if defined(__APPLE__) && defined(OPENCOMBINE_OSLOCK_PRIVATE)
+#if defined(__APPLE__) && defined(OS_UNFAIR_RECURSIVE_LOCK_INIT)
     if (__builtin_available(macOS 10.14, iOS 12.0, tvOS 12.0, watchOS 5.0, *)) {
         return {new OSUnfairRecursiveLock};
-    } else {
-        return {new StdRecursiveMutex};
     }
-#else
-    return {new StdRecursiveMutex};
 #endif
+    return {new StdRecursiveMutex};
     OPENCOMBINE_HANDLE_EXCEPTION_END
 }
 
