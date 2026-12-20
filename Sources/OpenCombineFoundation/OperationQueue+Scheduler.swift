@@ -3,6 +3,7 @@
 //  
 //
 //  Created by Sergej Jaskiewicz on 14.06.2020.
+//  Updated by Kyle-Ye on 2026/12/21.
 //
 
 import Foundation
@@ -175,10 +176,9 @@ extension OperationQueue {
                         lock.unlock()
                         return
                     }
+                    self.operation = nil
                     lock.unlock()
-                    operation.action = nil
-                    operation.queue = nil
-                    operation.context = nil
+                    operation.clearState()
                     operation.cancel()
                 }
             }
@@ -186,7 +186,7 @@ extension OperationQueue {
             private static let readySchedulingQueue =
                 DispatchQueue(label: "DelayReadyOperation")
 
-            private let readyFromAfterLock = UnfairLock.allocate()
+            private let lock = UnfairLock.allocate()
             private var action: (() -> Void)?
             private var readyFromAfter = false
             private var queue: OperationQueue?
@@ -205,7 +205,7 @@ extension OperationQueue {
             }
 
             deinit {
-                readyFromAfterLock.deallocate()
+                lock.deallocate()
             }
 
             static func once(action: @escaping () -> Void,
@@ -235,15 +235,27 @@ extension OperationQueue {
                 return operation
             }
 
+            private func clearState() {
+                lock.lock()
+                let action = self.action.take()
+                let queue = self.queue.take()
+                let context = self.context.take()
+                withExtendedLifetime((action, queue, context)) {
+                    lock.unlock()
+                }
+            }
+
             override func main() {
-                guard let action = self.action.take() else { return }
+                lock.lock()
+                let action = self.action.take()
+                let queue = self.queue.take()
+                let context = self.context.take()
+                lock.unlock()
+
+                guard let action = action else { return }
                 action()
 
-                guard let queue = self.queue.take(),
-                      let context = self.context.take()
-                else {
-                    self.queue = nil
-                    self.context = nil
+                guard let queue = queue, let context = context else {
                     return
                 }
 
@@ -278,9 +290,9 @@ extension OperationQueue {
                 willChangeValue(for: \.isReady)
 #endif
 
-                readyFromAfterLock.lock()
+                lock.lock()
                 readyFromAfter = true
-                readyFromAfterLock.unlock()
+                lock.unlock()
 
 // Smart key paths don't work with NSOperation on OS versions prior to iOS 11.
 // The string key paths work fine everywhere on Darwin platforms.
@@ -293,8 +305,8 @@ extension OperationQueue {
 
             override var isReady: Bool {
                 guard super.isReady else { return false }
-                readyFromAfterLock.lock()
-                defer { readyFromAfterLock.unlock() }
+                lock.lock()
+                defer { lock.unlock() }
                 return readyFromAfter
             }
         }
