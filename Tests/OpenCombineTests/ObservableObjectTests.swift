@@ -16,6 +16,7 @@ private typealias Published = Combine.Published
 @available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
 private typealias ObservableObject = Combine.ObservableObject
 #else
+@_spi(ObservableObject)
 import OpenCombine
 
 private typealias Published = OpenCombine.Published
@@ -322,6 +323,123 @@ final class ObservableObjectTests: XCTestCase {
         XCTAssertEqual(counter, 2)
         XCTAssertEqual(observableObject.value1, 43)
     }
+
+    func testCustomReflectableDoesNotHidePublishedFields() {
+        let observableObject = CustomReflectableObject()
+        var counter = 0
+        let publisher1 = observableObject.objectWillChange
+        let publisher2 = observableObject.objectWillChange
+        XCTAssert(publisher1 === publisher2)
+
+        publisher1.sink { counter += 1 }.store(in: &disposeBag)
+        observableObject.value = 1
+        XCTAssertEqual(counter, 1)
+        XCTAssertEqual(observableObject.value, 1)
+    }
+
+    func testObjCAndResilientTypesWithoutPublishedFields() {
+        let number = NSNumber(value: 42)
+        let numberPublisher1 = number.objectWillChange
+        let numberPublisher2 = number.objectWillChange
+        XCTAssert(numberPublisher1 === numberPublisher2)
+
+        let encoder = JSONEncoder()
+        let encoderPublisher1 = encoder.objectWillChange
+        let encoderPublisher2 = encoder.objectWillChange
+        XCTAssert(encoderPublisher1 === encoderPublisher2)
+    }
+
+    func testNestedStructPublishedFieldIsIgnored() {
+        let observableObject = NestedStructPublishedObject()
+        var counter = 0
+        let publisher1 = observableObject.objectWillChange
+        let publisher2 = observableObject.objectWillChange
+        XCTAssert(publisher1 === publisher2)
+
+        publisher1.sink { counter += 1 }.store(in: &disposeBag)
+        Just(1).assign(to: &observableObject.nested.published.projectedValue)
+        XCTAssertEqual(counter, 0)
+    }
+
+    #if !OPENCOMBINE_COMPATIBILITY_TEST
+    func testCustomObservableObjectProperty() {
+        let observableObject = CustomPropertyObject()
+        var counter = 0
+        observableObject.objectWillChange.sink { counter += 1 }.store(in: &disposeBag)
+
+        let publisher1 = observableObject.objectWillChange
+        let publisher2 = observableObject.objectWillChange
+        XCTAssert(publisher1 === publisher2)
+        XCTAssert(observableObject.mutatingPublisher === publisher1)
+        XCTAssert(observableObject.referencePublisher === publisher1)
+        XCTAssert(observableObject.classProperty.objectWillChange === publisher1)
+
+        observableObject.mutatingProperty = 1
+        XCTAssertEqual(counter, 1)
+        XCTAssertEqual(observableObject.mutatingProperty, 1)
+
+        observableObject.referenceProperty = "updated"
+        XCTAssertEqual(counter, 2)
+        XCTAssertEqual(observableObject.referenceProperty, "updated")
+
+        observableObject.classProperty.notifyChange()
+        XCTAssertEqual(counter, 3)
+
+        observableObject.publishedValue = 99
+        XCTAssertEqual(counter, 4)
+        XCTAssertEqual(observableObject.publishedValue, 99)
+    }
+
+    func testDerivedCustomObservableObjectProperty() {
+        let observableObject = DerivedCustomPropertyObject()
+        var counter = 0
+        observableObject.objectWillChange.sink { counter += 1 }.store(in: &disposeBag)
+
+        let publisher = observableObject.objectWillChange
+        XCTAssert(observableObject.basePublisher === publisher)
+        XCTAssert(observableObject.derivedPublisher === publisher)
+
+        observableObject.baseProperty = 10
+        XCTAssertEqual(counter, 1)
+        XCTAssertEqual(observableObject.baseProperty, 10)
+
+        observableObject.derivedProperty = "changed"
+        XCTAssertEqual(counter, 2)
+        XCTAssertEqual(observableObject.derivedProperty, "changed")
+
+        observableObject.derivedPublished = true
+        XCTAssertEqual(counter, 3)
+        XCTAssertEqual(observableObject.derivedPublished, true)
+    }
+
+    func testCustomObservableObjectPropertyInstallationAndEarlyStop() {
+        let observableObject = TrackingPropertyObject()
+        let publisher1 = observableObject.objectWillChange
+        XCTAssertEqual(observableObject.first.getCount, 1)
+        XCTAssertEqual(observableObject.first.setCount, 1)
+        XCTAssertEqual(observableObject.second.getCount, 0)
+        XCTAssertEqual(observableObject.second.setCount, 1)
+        XCTAssert(observableObject.first.storedPublisher === publisher1)
+        XCTAssert(observableObject.second.storedPublisher === publisher1)
+
+        let publisher2 = observableObject.objectWillChange
+        XCTAssert(publisher1 === publisher2)
+        XCTAssertEqual(observableObject.first.getCount, 2)
+        XCTAssertEqual(observableObject.first.setCount, 1)
+        XCTAssertEqual(observableObject.second.getCount, 0)
+        XCTAssertEqual(observableObject.second.setCount, 1)
+
+        let preinstalledObject = TrackingPropertyObject()
+        let customPublisher = ObservableObjectPublisher()
+        preinstalledObject.first.storedPublisher = customPublisher
+        XCTAssert(preinstalledObject.objectWillChange === customPublisher)
+        XCTAssertEqual(preinstalledObject.first.getCount, 1)
+        XCTAssertEqual(preinstalledObject.first.setCount, 0)
+        XCTAssertEqual(preinstalledObject.second.getCount, 0)
+        XCTAssertEqual(preinstalledObject.second.setCount, 0)
+        XCTAssertNil(preinstalledObject.second.storedPublisher)
+    }
+    #endif
 }
 
 @available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
@@ -446,3 +564,128 @@ private final class TestObject: ObservableObject {
         nonPublished = initialValue
     }
 }
+
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
+private final class CustomReflectableObject: ObservableObject, CustomReflectable {
+    @Published var value = 0
+
+    var customMirror: Mirror {
+        Mirror(self, children: EmptyCollection())
+    }
+}
+
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
+private struct NestedPublishedStruct {
+    var published = Published(initialValue: 0)
+}
+
+@available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
+private final class NestedStructPublishedObject: ObservableObject {
+    var nested = NestedPublishedStruct()
+}
+
+#if !OPENCOMBINE_COMPATIBILITY_TEST
+@propertyWrapper
+private struct MutatingObservableProperty<Value>: _ObservableObjectProperty {
+    var wrappedValue: Value {
+        willSet {
+            objectWillChange?.send()
+        }
+    }
+
+    var objectWillChange: ObservableObjectPublisher?
+}
+
+@propertyWrapper
+private struct ReferenceObservableProperty<Value>: _ObservableObjectProperty {
+    private final class Box {
+        var value: Value
+        var publisher: ObservableObjectPublisher?
+
+        init(_ value: Value) {
+            self.value = value
+        }
+    }
+
+    private let box: Box
+
+    init(wrappedValue: Value) {
+        box = Box(wrappedValue)
+    }
+
+    var wrappedValue: Value {
+        get { box.value }
+        nonmutating set {
+            box.publisher?.send()
+            box.value = newValue
+        }
+    }
+
+    var objectWillChange: ObservableObjectPublisher? {
+        get { box.publisher }
+        set { box.publisher = newValue }
+    }
+}
+
+private final class ClassObservableProperty: _ObservableObjectProperty {
+    var objectWillChange: ObservableObjectPublisher?
+
+    func notifyChange() {
+        objectWillChange?.send()
+    }
+}
+
+private final class CustomPropertyObject: ObservableObject {
+    @MutatingObservableProperty var mutatingProperty = 0
+    @ReferenceObservableProperty var referenceProperty = "initial"
+    let classProperty = ClassObservableProperty()
+    @Published var publishedValue = 0
+
+    var mutatingPublisher: ObservableObjectPublisher? {
+        _mutatingProperty.objectWillChange
+    }
+
+    var referencePublisher: ObservableObjectPublisher? {
+        _referenceProperty.objectWillChange
+    }
+}
+
+private class BaseCustomPropertyObject: ObservableObject {
+    @MutatingObservableProperty var baseProperty = 0
+
+    var basePublisher: ObservableObjectPublisher? {
+        _baseProperty.objectWillChange
+    }
+}
+
+private final class DerivedCustomPropertyObject: BaseCustomPropertyObject {
+    @MutatingObservableProperty var derivedProperty = "initial"
+    @Published var derivedPublished = false
+
+    var derivedPublisher: ObservableObjectPublisher? {
+        _derivedProperty.objectWillChange
+    }
+}
+
+private final class TrackingObservableProperty: _ObservableObjectProperty {
+    var storedPublisher: ObservableObjectPublisher?
+    var getCount = 0
+    var setCount = 0
+
+    var objectWillChange: ObservableObjectPublisher? {
+        get {
+            getCount += 1
+            return storedPublisher
+        }
+        set {
+            setCount += 1
+            storedPublisher = newValue
+        }
+    }
+}
+
+private final class TrackingPropertyObject: ObservableObject {
+    let first = TrackingObservableProperty()
+    let second = TrackingObservableProperty()
+}
+#endif
