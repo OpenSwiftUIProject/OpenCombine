@@ -189,6 +189,12 @@ final class OperationQueueSchedulerTests: XCTestCase {
         let expectation10ticks = expectation(description: "10 ticks")
         expectation10ticks.expectedFulfillmentCount = 10
 
+        let expectation11operations = expectation(description: "11 operations")
+        expectation11operations.expectedFulfillmentCount = 11
+        queue.onAddOperation = { _ in
+            expectation11operations.fulfill()
+        }
+
         let counter = Atomic(0)
         let cancellable = scheduler
             .schedule(after: scheduler.now.advanced(by: .init(desiredDelay)),
@@ -213,7 +219,8 @@ final class OperationQueueSchedulerTests: XCTestCase {
         XCTAssert(cancellable is AnyCancellable)
 
         XCTAssertEqual(counter, 0)
-        wait(for: [expectation10ticks], timeout: 5)
+        wait(for: [expectation10ticks, expectation11operations], timeout: 5)
+        queue.onAddOperation = nil
         cancellable.cancel()
         XCTAssertEqual(counter, 10)
         XCTAssertEqual(queue.history.count, 11)
@@ -356,97 +363,112 @@ private final class TestOperationQueue: OperationQueue, @unchecked Sendable {
         case operationCount
     }
 
-    private(set) var history = [Event]()
+    private let _history = Atomic<[Event]>([])
+    private let _onAddOperation = Atomic<((Operation) -> Void)?>(nil)
+
+    var history: [Event] {
+        return _history.value
+    }
+
+    var onAddOperation: ((Operation) -> Void)? {
+        get {
+            return _onAddOperation.value
+        }
+        set {
+            _onAddOperation.set(newValue)
+        }
+    }
 
     @available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
     override var progress: Progress {
-        history.append(.progress)
+        _history.append(.progress)
         return super.progress
     }
 
     override func addOperation(_ op: Operation) {
-        history.append(.addOperation(op))
+        _history.append(.addOperation(op))
         super.addOperation(op)
+        _onAddOperation.value?(op)
     }
 
     override func addOperations(_ ops: [Operation], waitUntilFinished wait: Bool) {
-        history.append(.addOperations(ops, waitUntilFinished: wait))
+        _history.append(.addOperations(ops, waitUntilFinished: wait))
         super.addOperations(ops, waitUntilFinished: wait)
     }
 
     override func addOperation(_ block: @escaping @Sendable () -> Void) {
-        history.append(.addBlockOperation(block))
+        _history.append(.addBlockOperation(block))
         super.addOperation(block)
     }
 
     @available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 6.0, *)
     override func addBarrierBlock(_ barrier: @escaping @Sendable () -> Void) {
-        history.append(.addBarrierBlock(barrier))
+        _history.append(.addBarrierBlock(barrier))
         super.addBarrierBlock(barrier)
     }
 
     override var maxConcurrentOperationCount: Int {
         get {
-            history.append(.getMaxConcurrentOperationCount)
+            _history.append(.getMaxConcurrentOperationCount)
             return super.maxConcurrentOperationCount
         }
         set {
-            history.append(.setMaxConcurrentOperationCount(newValue))
+            _history.append(.setMaxConcurrentOperationCount(newValue))
             super.maxConcurrentOperationCount = newValue
         }
     }
 
     override var isSuspended: Bool {
         get {
-            history.append(.getIsSuspended)
+            _history.append(.getIsSuspended)
             return super.isSuspended
         }
         set {
-            history.append(.setIsSuspended(newValue))
+            _history.append(.setIsSuspended(newValue))
             super.isSuspended = newValue
         }
     }
 
     override var name: String? {
         get {
-            history.append(.getName)
+            _history.append(.getName)
             return super.name
         }
         set {
-            history.append(.setName(newValue))
+            _history.append(.setName(newValue))
             super.name = newValue
         }
     }
 
     override var qualityOfService: QualityOfService {
         get {
-            history.append(.getQualityOfService)
+            _history.append(.getQualityOfService)
             return super.qualityOfService
         }
         set {
-            history.append(.setQualityOfService(newValue))
+            _history.append(.setQualityOfService(newValue))
             super.qualityOfService = newValue
         }
     }
 
     override var underlyingQueue: DispatchQueue? {
         get {
-            history.append(.getUnderlyingQueue)
+            _history.append(.getUnderlyingQueue)
             return super.underlyingQueue
         }
         set {
-            history.append(.setUnderlyingQueue(newValue))
+            _history.append(.setUnderlyingQueue(newValue))
             super.underlyingQueue = newValue
         }
     }
 
     override func cancelAllOperations() {
-        history.append(.cancelAllOperations)
+        _history.append(.cancelAllOperations)
         super.cancelAllOperations()
     }
 
     override func waitUntilAllOperationsAreFinished() {
-        history.append(.waitUntilAllOperationsAreFinished)
+        _history.append(.waitUntilAllOperationsAreFinished)
         super.waitUntilAllOperationsAreFinished()
     }
 
@@ -454,12 +476,12 @@ private final class TestOperationQueue: OperationQueue, @unchecked Sendable {
     // so they can't be overridden.
 #if canImport(Darwin)
     override var operations: [Operation] {
-        history.append(.operations)
+        _history.append(.operations)
         return super.operations
     }
 
     override var operationCount: Int {
-        history.append(.operationCount)
+        _history.append(.operationCount)
         return super.operationCount
     }
 #endif // canImport(Darwin)
