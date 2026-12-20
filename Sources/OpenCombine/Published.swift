@@ -115,7 +115,8 @@ public struct Published<Value> {
 
     @Box private var storage: Storage
 
-    internal var objectWillChange: ObservableObjectPublisher? {
+    @_spi(ObservableObject)
+    public var objectWillChange: ObservableObjectPublisher? {
         get {
             switch storage {
             case .value:

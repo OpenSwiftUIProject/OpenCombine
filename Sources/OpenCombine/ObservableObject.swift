@@ -43,10 +43,12 @@ public protocol ObservableObject: AnyObject {
     var objectWillChange: ObjectWillChangePublisher { get }
 }
 
-private protocol _ObservableObjectProperty {
-    var objectWillChange: ObservableObjectPublisher? { get nonmutating set }
+@_spi(ObservableObject)
+public protocol _ObservableObjectProperty { // swiftlint:disable:this type_name
+    var objectWillChange: ObservableObjectPublisher? { get set }
 }
 
+@_spi(ObservableObject)
 extension Published: _ObservableObjectProperty {}
 
 // swiftlint:disable:next convenience_type
@@ -107,46 +109,87 @@ internal struct ObservableObjectTable {
     }
 }
 
+// Public Apple SDKs strip `@_spi(Reflection)` (`_forEachField(of:options:body:)`) from
+// `Swift.swiftinterface`, and `Mirror(reflecting:)` both respects `CustomReflectable`
+// and yields value copies that cannot write back through mutating
+// `_ObservableObjectProperty.objectWillChange` setters. Calling the underlying
+// `libswiftCore` field reflection entry points directly matches `_forEachField` while
+// staying uniform across Darwin and non-Darwin platforms.
+private struct FieldReflectionMetadata {
+    fileprivate let name: UnsafePointer<CChar>? = nil
+    fileprivate let freeFunc: (@convention(c) (UnsafePointer<CChar>?) -> Void)? = nil
+    fileprivate let isStrong = false
+    fileprivate let isVar = false
+}
+
+@_silgen_name("swift_reflectionMirror_recursiveCount")
+private func getRecursiveChildCount(_ type: Any.Type) -> Int
+
+@_silgen_name("swift_reflectionMirror_recursiveChildMetadata")
+private func getChildMetadata(
+    _ type: Any.Type,
+    index: Int,
+    fieldMetadata: UnsafeMutablePointer<FieldReflectionMetadata>
+) -> Any.Type
+
+@_silgen_name("swift_reflectionMirror_recursiveChildOffset")
+private func getChildOffset(
+    _ type: Any.Type,
+    index: Int
+) -> Int
+
 extension ObservableObject where ObjectWillChangePublisher == ObservableObjectPublisher {
 
     /// A publisher that emits before the object has changed.
     public var objectWillChange: ObservableObjectPublisher {
         var installedPublisher: ObservableObjectPublisher?
-        var reflection: Mirror? = Mirror(reflecting: self)
-        while let aClass = reflection {
-            for (_, property) in aClass.children {
-                guard let property = property as? _ObservableObjectProperty else {
-                    // Visit other fields until we meet a @Published field
-                    continue
-                }
-
-                // Now we know that the field is @Published.
-                if let alreadyInstalledPublisher = property.objectWillChange {
-                    installedPublisher = alreadyInstalledPublisher
-                    // Don't visit other fields, as all @Published fields
-                    // already have a publisher installed.
-                    break
-                }
-
-                // Okay, this field doesn't have a publisher installed.
-                // This means that other fields don't have it either
-                // (because we install it only once and fields can't be added at runtime).
-                var lazilyCreatedPublisher: ObjectWillChangePublisher {
-                    if let publisher = installedPublisher {
-                        return publisher
+        let objectType: Any.Type = type(of: self)
+        let count = getRecursiveChildCount(objectType)
+        if count > 0 {
+            withExtendedLifetime(self) {
+                for index in 0 ..< count {
+                    let offset = getChildOffset(objectType, index: index)
+                    var metadata = FieldReflectionMetadata()
+                    let fieldType = getChildMetadata(objectType,
+                                                     index: index,
+                                                     fieldMetadata: &metadata)
+                    defer { metadata.freeFunc?(metadata.name) }
+                    if !applyFields(&installedPublisher, offset, type: fieldType) {
+                        break
                     }
-                    let publisher = ObservableObjectPublisher()
-                    installedPublisher = publisher
-                    return publisher
                 }
-
-                property.objectWillChange = lazilyCreatedPublisher
-
-                // Continue visiting other fields.
             }
-            reflection = aClass.superclassMirror
         }
         return installedPublisher ?? ObservableObjectTable[self]
+    }
+
+    private func applyFields(
+        _ publisher: inout ObservableObjectPublisher?,
+        _ offset: Int,
+        type: Any.Type
+    ) -> Bool {
+        guard let propertyType = type as? any _ObservableObjectProperty.Type else {
+            return true
+        }
+        func project<Property: _ObservableObjectProperty>(type: Property.Type) -> Bool {
+            let pointer = Unmanaged.passUnretained(self)
+                .toOpaque()
+                .advanced(by: offset)
+                .assumingMemoryBound(to: Property.self)
+            if let existing = publisher {
+                pointer.pointee.objectWillChange = existing
+                return true
+            }
+            if let alreadyInstalled = pointer.pointee.objectWillChange {
+                publisher = alreadyInstalled
+                return false
+            }
+            let newPublisher = ObservableObjectPublisher()
+            publisher = newPublisher
+            pointer.pointee.objectWillChange = newPublisher
+            return true
+        }
+        return project(type: propertyType)
     }
 }
 
