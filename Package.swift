@@ -21,6 +21,14 @@ let supportedPlatforms: [Platform] = [
 
 let cOpenCombineHelpersTarget: Target = .target(
     name: "COpenCombineHelpers",
+    cxxSettings: [
+        // MSVC STL 14.52+ (VS 2026) requires Clang 22 via STL1000, while Swift 6.3/6.4
+        // still bundles Clang 21.
+        .define(
+            "_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+            .when(platforms: [.windows])
+        ),
+    ],
     linkerSettings: [
         // SwiftPM links libstdc++ for C++ targets, which on Android is only a stub
         // for operator new/delete. The C++ standard library there is libc++_shared.
