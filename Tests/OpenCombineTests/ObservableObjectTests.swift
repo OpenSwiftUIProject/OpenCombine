@@ -93,22 +93,41 @@ final class ObservableObjectTests: XCTestCase {
                                       .value(())])
     }
 
-    // TODO: `objectWillChange` should return the same `ObservableObjectPublisher`
-    // every time for Combine compatibility
-    //
-    // func testNoFields() {
-    //     let observableObject = NoFields()
-    //     let publisher1 = observableObject.objectWillChange
-    //     let publisher2 = observableObject.objectWillChange
-    //     XCTAssert(publisher1 === publisher2)
-    // }
+    func testNoFields() {
+        let observableObject = NoFields()
+        let publisher1 = observableObject.objectWillChange
+        let publisher2 = observableObject.objectWillChange
+        XCTAssert(publisher1 === publisher2)
 
-    // func testNoPublishedFields() {
-    //     let observableObject = NoPublishedFields()
-    //     let publisher1 = observableObject.objectWillChange
-    //     let publisher2 = observableObject.objectWillChange
-    //     XCTAssert(publisher1 === publisher2)
-    // }
+        var counter = 0
+        publisher1.sink { counter += 1 }.store(in: &disposeBag)
+        observableObject.objectWillChange.send()
+        XCTAssertEqual(counter, 1)
+    }
+
+    func testNoPublishedFields() {
+        let observableObject = NoPublishedFields()
+        let publisher1 = observableObject.objectWillChange
+        let publisher2 = observableObject.objectWillChange
+        XCTAssert(publisher1 === publisher2)
+    }
+
+    func testNoFieldsWeakReferenceAndCleanup() {
+        weak var weakObject: NoFields?
+        weak var weakPublisher: ObservableObjectPublisher?
+        do {
+            let observableObject = NoFields()
+            weakObject = observableObject
+            let publisher = observableObject.objectWillChange
+            weakPublisher = publisher
+            XCTAssert(observableObject.objectWillChange === publisher)
+        }
+        XCTAssertNil(weakObject)
+
+        let anotherObject = NoFields()
+        _ = anotherObject.objectWillChange
+        XCTAssertNil(weakPublisher)
+    }
 
     func testPublishedFieldIsConstant() {
         let observableObject = PublishedFieldIsConstant()

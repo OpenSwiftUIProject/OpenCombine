@@ -48,6 +48,67 @@ private protocol _ObservableObjectProperty {
 
 extension Published: _ObservableObjectProperty {}
 
+// swiftlint:disable:next convenience_type
+internal struct ObservableObjectTable {
+    internal struct Storage: Hashable {
+        internal weak var object: AnyObject?
+        internal var identifier: ObjectIdentifier
+
+        internal init(lookup object: AnyObject) {
+            self.object = nil
+            self.identifier = ObjectIdentifier(object)
+        }
+
+        internal init(_ object: AnyObject) {
+            self.object = object
+            self.identifier = ObjectIdentifier(object)
+        }
+
+        internal func hash(into hasher: inout Hasher) {
+            hasher.combine(identifier)
+        }
+
+        internal static func == (lhs: Storage, rhs: Storage) -> Bool {
+            lhs.identifier == rhs.identifier
+        }
+    }
+
+    private static let lock = UnfairLock.allocate()
+    private static var contents: [Storage : ObservableObjectPublisher] = [:]
+
+    private static func collect() -> [ObservableObjectPublisher] {
+        let deadKeys = contents.keys.filter { $0.object == nil }
+        guard !deadKeys.isEmpty else { return [] }
+        var removed: [ObservableObjectPublisher] = []
+        removed.reserveCapacity(deadKeys.count)
+        for key in deadKeys {
+            if let publisher = contents.removeValue(forKey: key) {
+                removed.append(publisher)
+            }
+        }
+        return removed
+    }
+
+    internal static subscript<Object: ObservableObject>(
+        _ object: Object
+    ) -> ObservableObjectPublisher {
+        let lookupKey = Storage(lookup: object)
+        lock.lock()
+        let removedPublishers = collect()
+        let publisher: ObservableObjectPublisher
+        if let existing = contents[lookupKey] {
+            publisher = existing
+        } else {
+            let newPublisher = ObservableObjectPublisher()
+            contents[Storage(object)] = newPublisher
+            publisher = newPublisher
+        }
+        lock.unlock()
+        withExtendedLifetime(removedPublishers) {}
+        return publisher
+    }
+}
+
 extension ObservableObject where ObjectWillChangePublisher == ObservableObjectPublisher {
 
     /// A publisher that emits before the object has changed.
@@ -87,7 +148,7 @@ extension ObservableObject where ObjectWillChangePublisher == ObservableObjectPu
             }
             reflection = aClass.superclassMirror
         }
-        return installedPublisher ?? ObservableObjectPublisher()
+        return installedPublisher ?? ObservableObjectTable[self]
     }
 }
 
